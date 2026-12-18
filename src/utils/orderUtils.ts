@@ -1,5 +1,5 @@
 import { Order } from '../types';
-import { parseDateToTimestamp } from './dateUtils';
+import { parseDateToTimestamp, getISTParts } from './dateUtils';
 
 /**
  * Robust date parser for orders
@@ -53,17 +53,16 @@ export const generateInvoiceNumber = (orders: Order[] = [], refDate = new Date()
     return '#1';
   }
 
-  const currentMonth = refDate.getMonth();
-  const currentYear = refDate.getFullYear();
+  const refIst = getISTParts(refDate);
+  const currentMonth = refIst.month;
+  const currentYear = refIst.year;
 
-  // Filter orders that belong strictly to the current active calendar month and year
+  // Filter orders that belong strictly to the current active calendar month and year in IST
   const currentMonthOrders = orders.filter((order) => {
     if (!order || !order.date) return false;
     try {
-      const ts = parseOrderTimestamp(order.date);
-      if (!ts || isNaN(ts)) return false;
-      const d = new Date(ts);
-      return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+      const orderIst = getISTParts(order.date);
+      return orderIst.month === currentMonth && orderIst.year === currentYear;
     } catch {
       return false;
     }
@@ -129,12 +128,11 @@ export const migrateOrdersToSequential = (orders: Order[]): Order[] => {
     return sortOrdersDescending(orders);
   }
 
-  // Group orders by month/year (key: "YYYY-MM")
+  // Group orders by IST month/year (key: "YYYY-MM")
   const groupsByMonth: { [key: string]: Order[] } = {};
   for (const order of orders) {
-    const ts = parseOrderTimestamp(order.date);
-    const d = new Date(ts);
-    const mKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const orderIst = getISTParts(order.date);
+    const mKey = `${orderIst.year}-${String(orderIst.month + 1).padStart(2, '0')}`;
     if (!groupsByMonth[mKey]) {
       groupsByMonth[mKey] = [];
     }

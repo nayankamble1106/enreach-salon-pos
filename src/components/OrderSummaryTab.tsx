@@ -24,7 +24,12 @@ import {
   Scissors,
 } from 'lucide-react';
 import { getNextOrderNumber } from '../utils/orderUtils';
-import { formatIndianDate, formatIndianDateTime, parseDateToTimestamp } from '../utils/dateUtils';
+import {
+  formatIndianDate,
+  formatIndianDateTime,
+  calculateDaysRemainingIST,
+  getFutureIndianDate,
+} from '../utils/dateUtils';
 import { cleanNumberInput, parseSafeNumber } from '../utils/numberUtils';
 import { getUniqueStaffNames } from '../utils/whatsappReceipt';
 
@@ -120,17 +125,7 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
   const normalizeDigits = (p: string) => p.replace(/\D/g, '');
 
   const calculateDaysRemaining = (expiryDateStr: string): number => {
-    try {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const expiryTimestamp = parseDateToTimestamp(expiryDateStr);
-      const expiry = new Date(expiryTimestamp);
-      expiry.setHours(0, 0, 0, 0);
-      const diffTime = expiry.getTime() - today.getTime();
-      return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    } catch {
-      return 0;
-    }
+    return calculateDaysRemainingIST(expiryDateStr);
   };
 
   // Detect VIP membership
@@ -315,11 +310,9 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
       };
     }
     if (isMember) {
-      const today = new Date();
-      const expiry = new Date(today.getTime() + 365 * 24 * 60 * 60 * 1000);
       return {
-        startDate: formatIndianDate(today),
-        expiryDate: formatIndianDate(expiry),
+        startDate: formatIndianDate(new Date()),
+        expiryDate: getFutureIndianDate(365),
         daysRemaining: 365,
         isActive: true,
         isExistingRecord: false,

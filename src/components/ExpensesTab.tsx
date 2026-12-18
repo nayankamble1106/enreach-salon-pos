@@ -18,7 +18,18 @@ import {
   Filter,
 } from 'lucide-react';
 import { ExpenseItem } from '../types';
-import { formatIndianDate, formatIndianDateTime, parseDateToTimestamp } from '../utils/dateUtils';
+import {
+  formatIndianDate,
+  formatIndianTime,
+  formatIndianDateTime,
+  parseDateToTimestamp,
+  getISTParts,
+  istTimestampFromParts,
+  getISTDayBounds,
+  getISTMonthBounds,
+  getISTYearBounds,
+  getTimeframeBounds,
+} from '../utils/dateUtils';
 
 interface ExpensesTabProps {
   expenses: ExpenseItem[];
@@ -59,7 +70,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
 }) => {
   const [selectedTimeframe, setSelectedTimeframe] = useState<ExpenseTimeframe>('daily');
   const [selectedYear, setSelectedYear] = useState<number>(() => {
-    const current = new Date().getFullYear();
+    const current = getISTParts().year;
     return current >= 2026 && current <= 2036 ? current : 2026;
   });
 
@@ -99,11 +110,9 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // 1. TODAY'S EXPENSES (Resets daily at 12:00 AM)
+  // 1. TODAY'S EXPENSES (Resets daily at 12:00 AM IST)
   const todaysExpenses = useMemo(() => {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    const { start: startOfToday, end: endOfToday } = getTimeframeBounds('daily');
 
     return expenses.filter((e) => {
       const ts = parseDateToTimestamp(e.date || e.createdAt);
@@ -115,7 +124,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     return todaysExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   }, [todaysExpenses]);
 
-  // Today's Time-Slots (Morning, Afternoon, Evening, Night)
+  // Today's Time-Slots in IST (Morning, Afternoon, Evening, Night)
   const todayBreakdown = useMemo(() => {
     const slots = [
       { name: 'Morning', time: '8:00 AM - 12:00 PM', startHour: 8, endHour: 12 },
@@ -126,8 +135,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
 
     return slots.map((slot) => {
       const inSlot = todaysExpenses.filter((e) => {
-        const d = new Date(parseDateToTimestamp(e.date || e.createdAt));
-        const hour = d.getHours();
+        const hour = getISTParts(e.date || e.createdAt).hour;
         return hour >= slot.startHour && hour < slot.endHour;
       });
       const total = inSlot.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -140,31 +148,32 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     });
   }, [todaysExpenses]);
 
-  // 2. WEEKLY EXPENSES (Monday to Sunday)
+  // 2. WEEKLY EXPENSES (Monday to Sunday in IST)
   const weeklyBreakdown = useMemo(() => {
     const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const now = new Date();
-    const dayOfWeek = now.getDay();
-    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday, 0, 0, 0, 0);
+    const nowIst = getISTParts();
+    const todayFormatted = formatIndianDate(Date.now());
+    const diffToMonday = nowIst.dayOfWeek === 0 ? 6 : nowIst.dayOfWeek - 1;
+    const mondayStartTs = istTimestampFromParts(nowIst.year, nowIst.month, nowIst.day - diffToMonday, 0, 0, 0, 0);
 
     return dayNames.map((name, idx) => {
-      const dayDate = new Date(monday.getTime() + idx * 24 * 60 * 60 * 1000);
-      const dayStart = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), 0, 0, 0, 0).getTime();
-      const dayEnd = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), 23, 59, 59, 999).getTime();
+      const dayTs = mondayStartTs + idx * 24 * 60 * 60 * 1000;
+      const dayIst = getISTParts(dayTs);
+      const { start: dayStart, end: dayEnd } = getISTDayBounds(dayIst.year, dayIst.month, dayIst.day);
 
       const matched = expenses.filter((e) => {
         const ts = parseDateToTimestamp(e.date || e.createdAt);
         return ts >= dayStart && ts <= dayEnd;
       });
 
+      const formattedDate = formatIndianDate(dayTs);
       const total = matched.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
       return {
         dayName: name,
-        formattedDate: formatIndianDate(dayDate),
+        formattedDate,
         count: matched.length,
         total,
-        isToday: formatIndianDate(dayDate) === formatIndianDate(now),
+        isToday: formattedDate === todayFormatted,
         items: matched,
       };
     });
@@ -174,19 +183,19 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     return weeklyBreakdown.reduce((sum, d) => sum + d.total, 0);
   }, [weeklyBreakdown]);
 
-  // 3. MONTHLY EXPENSES (Jan to Dec of Current Year)
+  // 3. MONTHLY EXPENSES (Jan to Dec of Current IST Year)
   const monthlyBreakdown = useMemo(() => {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const monthFullNames = [
       'January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December',
     ];
-    const currentYear = new Date().getFullYear();
-    const currentMonthIdx = new Date().getMonth();
+    const nowIst = getISTParts();
+    const currentYear = nowIst.year;
+    const currentMonthIdx = nowIst.month;
 
     return months.map((mName, mIdx) => {
-      const mStart = new Date(currentYear, mIdx, 1, 0, 0, 0, 0).getTime();
-      const mEnd = new Date(currentYear, mIdx + 1, 0, 23, 59, 59, 999).getTime();
+      const { start: mStart, end: mEnd } = getISTMonthBounds(currentYear, mIdx);
 
       const matched = expenses.filter((e) => {
         const ts = parseDateToTimestamp(e.date || e.createdAt);
@@ -206,11 +215,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   }, [expenses]);
 
   const monthlyTotal = useMemo(() => {
-    const currentMonthIdx = new Date().getMonth();
+    const currentMonthIdx = getISTParts().month;
     return monthlyBreakdown[currentMonthIdx]?.total || 0;
   }, [monthlyBreakdown]);
 
-  // 4. YEARLY EXPENSES (2026 to 2036 breakdown)
+  // 4. YEARLY EXPENSES (2026 to 2036 breakdown in IST)
   const yearlyBreakdown = useMemo(() => {
     const quarters = [
       { name: 'Q1 (Jan - Mar)', startMonth: 0, endMonth: 2, label: 'Q1' },
@@ -220,8 +229,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     ];
 
     return quarters.map((q) => {
-      const qStart = new Date(selectedYear, q.startMonth, 1, 0, 0, 0, 0).getTime();
-      const qEnd = new Date(selectedYear, q.endMonth + 1, 0, 23, 59, 59, 999).getTime();
+      const qStart = getISTMonthBounds(selectedYear, q.startMonth).start;
+      const qEnd = getISTMonthBounds(selectedYear, q.endMonth).end;
 
       const matched = expenses.filter((e) => {
         const ts = parseDateToTimestamp(e.date || e.createdAt);
@@ -240,8 +249,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   }, [expenses, selectedYear]);
 
   const selectedYearTotal = useMemo(() => {
-    const start = new Date(selectedYear, 0, 1, 0, 0, 0, 0).getTime();
-    const end = new Date(selectedYear, 11, 31, 23, 59, 59, 999).getTime();
+    const { start, end } = getISTYearBounds(selectedYear);
     return expenses
       .filter((e) => {
         const ts = parseDateToTimestamp(e.date || e.createdAt);
@@ -335,7 +343,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
       .map((r) => ({
         name: r.name.trim(),
         amount: parseFloat(r.amount) || 0,
-        date: new Date().toISOString(),
+        date: formatIndianDateTime(new Date()),
       }))
       .filter((r) => r.name.length > 0 && r.amount > 0);
 
@@ -400,7 +408,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
       const newItems = additionalRows.map((r) => ({
         name: r.name.trim(),
         amount: parseFloat(r.amount),
-        date: editingExpense.date || new Date().toISOString(),
+        date: editingExpense.date ? formatIndianDateTime(editingExpense.date) : formatIndianDateTime(new Date()),
       }));
       onAddExpenses(newItems);
     }
@@ -657,7 +665,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
                   <BarChart3 className="w-3.5 h-3.5 text-amber-700" />
                   <span>Monthly Breakdown (Click Any Month for Details)</span>
                 </span>
-                <span className="text-[11px] text-slate-400">All 12 Calendar Months ({new Date().getFullYear()})</span>
+                <span className="text-[11px] text-slate-400">All 12 Calendar Months ({getISTParts().year})</span>
               </div>
               <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2">
                 {monthlyBreakdown.map((m) => (
@@ -666,7 +674,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
                     onClick={() =>
                       setSelectedBreakdown({
                         title: `${m.monthFullName} Expenses Breakdown`,
-                        subtitle: `Calendar Year ${new Date().getFullYear()} • ${m.count} ${m.count === 1 ? 'item' : 'items'} totaling ${currencySymbol}${m.total.toLocaleString('en-IN')}`,
+                        subtitle: `Calendar Year ${getISTParts().year} • ${m.count} ${m.count === 1 ? 'item' : 'items'} totaling ${currencySymbol}${m.total.toLocaleString('en-IN')}`,
                         items: m.items,
                       })
                     }
@@ -856,7 +864,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
                       </span>
                       <span className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{formatIndianDateTime(exp.date || exp.createdAt).split('|')[1] || ''}</span>
+                        <span>{formatIndianTime(exp.date || exp.createdAt)}</span>
                       </span>
                     </div>
                   </div>

@@ -30,6 +30,11 @@ import {
   formatIndianDate,
   formatIndianDateTime,
   getTimeframeBounds,
+  getISTParts,
+  istTimestampFromParts,
+  getISTDayBounds,
+  getISTMonthBounds,
+  getISTYearBounds,
   AVAILABLE_YEARS,
   DEFAULT_SELECTED_YEAR,
 } from '../utils/dateUtils';
@@ -224,8 +229,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
 
     return slots.map((slot) => {
       const inSlot = todaysBills.filter((o) => {
-        const d = new Date(parseDateToTimestamp(o.date));
-        const hour = d.getHours();
+        const hour = getISTParts(o.date).hour;
         return hour >= slot.startHour && hour < slot.endHour;
       });
       const revenue = inSlot.reduce((sum, o) => sum + o.total, 0);
@@ -238,37 +242,38 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
     });
   }, [orders]);
 
-  // 2. Weekly Day-Wise Breakdown (Mon, Tue, Wed, Thu, Fri, Sat, Sun)
+  // 2. Weekly Day-Wise Breakdown (Mon, Tue, Wed, Thu, Fri, Sat, Sun in IST)
   const weeklyBreakdown = useMemo(() => {
     const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const now = new Date();
-    const dayOfWeek = now.getDay();
-    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday, 0, 0, 0, 0);
+    const nowIst = getISTParts();
+    const todayFormatted = formatIndianDate(Date.now());
+    const diffToMonday = nowIst.dayOfWeek === 0 ? 6 : nowIst.dayOfWeek - 1;
+    const mondayStartTs = istTimestampFromParts(nowIst.year, nowIst.month, nowIst.day - diffToMonday, 0, 0, 0, 0);
 
     return dayNames.map((name, idx) => {
-      const dayDate = new Date(monday.getTime() + idx * 24 * 60 * 60 * 1000);
-      const dayStart = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), 0, 0, 0, 0).getTime();
-      const dayEnd = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), 23, 59, 59, 999).getTime();
+      const dayTs = mondayStartTs + idx * 24 * 60 * 60 * 1000;
+      const dayIst = getISTParts(dayTs);
+      const { start: dayStart, end: dayEnd } = getISTDayBounds(dayIst.year, dayIst.month, dayIst.day);
 
       const matchedBills = orders.filter((o) => {
         const ts = parseDateToTimestamp(o.date);
         return ts >= dayStart && ts <= dayEnd;
       });
 
+      const formattedDate = formatIndianDate(dayTs);
       const revenue = matchedBills.reduce((sum, o) => sum + o.total, 0);
       return {
         dayName: name,
-        formattedDate: formatIndianDate(dayDate),
+        formattedDate,
         count: matchedBills.length,
         revenue,
-        isToday: formatIndianDate(dayDate) === formatIndianDate(now),
+        isToday: formattedDate === todayFormatted,
         orders: sortOrdersDescending(matchedBills),
       };
     });
   }, [orders]);
 
-  // 3. Monthly Month-Wise Breakdown (Jan to Dec of Current Year)
+  // 3. Monthly Month-Wise Breakdown (Jan to Dec of Current IST Year)
   const monthlyBreakdown = useMemo(() => {
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -278,12 +283,12 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
       'January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December',
     ];
-    const currentYear = new Date().getFullYear();
-    const currentMonthIdx = new Date().getMonth();
+    const nowIst = getISTParts();
+    const currentYear = nowIst.year;
+    const currentMonthIdx = nowIst.month;
 
     return months.map((mName, mIdx) => {
-      const mStart = new Date(currentYear, mIdx, 1, 0, 0, 0, 0).getTime();
-      const mEnd = new Date(currentYear, mIdx + 1, 0, 23, 59, 59, 999).getTime();
+      const { start: mStart, end: mEnd } = getISTMonthBounds(currentYear, mIdx);
 
       const matchedBills = orders.filter((o) => {
         const ts = parseDateToTimestamp(o.date);
@@ -303,7 +308,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
     });
   }, [orders]);
 
-  // 4. Yearly Overview Breakdown (Quarters Q1-Q4 & Year Summary for selectedYear 2026-2036)
+  // 4. Yearly Overview Breakdown (Quarters Q1-Q4 & Year Summary for selectedYear 2026-2036 in IST)
   const yearlyBreakdown = useMemo(() => {
     const quarters = [
       { name: 'Q1 (Jan - Mar)', startMonth: 0, endMonth: 2, label: 'Q1' },
@@ -313,8 +318,8 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
     ];
 
     return quarters.map((q) => {
-      const qStart = new Date(selectedYear, q.startMonth, 1, 0, 0, 0, 0).getTime();
-      const qEnd = new Date(selectedYear, q.endMonth + 1, 0, 23, 59, 59, 999).getTime();
+      const qStart = getISTMonthBounds(selectedYear, q.startMonth).start;
+      const qEnd = getISTMonthBounds(selectedYear, q.endMonth).end;
 
       const matchedBills = orders.filter((o) => {
         const ts = parseDateToTimestamp(o.date);
@@ -332,10 +337,9 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
     });
   }, [orders, selectedYear]);
 
-  // Dynamic Annual Revenue for selectedYear (2026 - 2036)
+  // Dynamic Annual Revenue for selectedYear (2026 - 2036 in IST)
   const selectedYearRevenue = useMemo(() => {
-    const start = new Date(selectedYear, 0, 1, 0, 0, 0, 0).getTime();
-    const end = new Date(selectedYear, 11, 31, 23, 59, 59, 999).getTime();
+    const { start, end } = getISTYearBounds(selectedYear);
     return orders
       .filter((o) => {
         const ts = parseDateToTimestamp(o.date);
@@ -345,8 +349,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
   }, [orders, selectedYear]);
 
   const selectedYearInvoicesCount = useMemo(() => {
-    const start = new Date(selectedYear, 0, 1, 0, 0, 0, 0).getTime();
-    const end = new Date(selectedYear, 11, 31, 23, 59, 59, 999).getTime();
+    const { start, end } = getISTYearBounds(selectedYear);
     return orders.filter((o) => {
       const ts = parseDateToTimestamp(o.date);
       return ts >= start && ts <= end;
@@ -634,7 +637,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
                     onClick={() =>
                       setSelectedBreakdown({
                         title: `${m.monthFullName} Sales Breakdown`,
-                        subtitle: `Calendar Year ${new Date().getFullYear()} • ${m.count} ${m.count === 1 ? 'bill' : 'bills'} totaling ${currencySymbol}${m.revenue.toLocaleString('en-IN')}`,
+                        subtitle: `Calendar Year ${getISTParts().year} • ${m.count} ${m.count === 1 ? 'bill' : 'bills'} totaling ${currencySymbol}${m.revenue.toLocaleString('en-IN')}`,
                         orders: m.orders,
                       })
                     }

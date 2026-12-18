@@ -16,7 +16,7 @@ import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { usePWA } from './hooks/usePWA';
 import { WifiOff, Users } from 'lucide-react';
 import { getNextOrderNumber, sortOrdersDescending, migrateOrdersToSequential } from './utils/orderUtils';
-import { formatIndianDate } from './utils/dateUtils';
+import { formatIndianDate, formatIndianDateTime, getFutureIndianDate } from './utils/dateUtils';
 import {
   purgeOnlyHistories,
 } from './utils/purgeHistories';
@@ -429,7 +429,7 @@ export default function App() {
       id: `exp-${baseTime}-${idx}-${Math.random().toString(36).substr(2, 6)}`,
       name: exp.name.trim(),
       amount: exp.amount,
-      date: exp.date || new Date().toISOString(),
+      date: exp.date || formatIndianDateTime(new Date()),
       createdAt: baseTime + idx,
     }));
 
@@ -870,10 +870,8 @@ export default function App() {
 
     // d) If client is an Enreach Member (button was ON during checkout), automatically activate/renew 1-Year (365 Days) membership
     if (orderWithStaff.isMember) {
-      const today = new Date();
-      const expiry = new Date(today.getTime() + 365 * 24 * 60 * 60 * 1000);
-      const startDateStr = formatIndianDate(today);
-      const expiryDateStr = formatIndianDate(expiry);
+      const startDateStr = formatIndianDate(new Date());
+      const expiryDateStr = getFutureIndianDate(365);
 
       const newMemberRecord: MembershipRecord = {
         id: `MEM-${Math.floor(1000 + Math.random() * 9000)}`,

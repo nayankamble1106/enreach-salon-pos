@@ -6,6 +6,8 @@ import {
   formatIndianDate,
   formatIndianDateTime,
   getTimeframeBounds,
+  calculateDaysRemainingIST,
+  getISTParts,
 } from '../utils/dateUtils';
 import { SalesTimeframe } from './SalesHistoryTab';
 
@@ -92,27 +94,9 @@ export const NumberHistoryTab: React.FC<NumberHistoryTabProps> = ({
     setTimeout(() => setCopiedNumber(null), 2000);
   };
 
-  // Calculate days remaining from today
+  // Calculate days remaining from today in IST
   const calculateDaysRemaining = (expiryDateStr: string): number => {
-    try {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-
-      let expiry: Date;
-      const ddmmyyyyMatch = expiryDateStr.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-      if (ddmmyyyyMatch) {
-        expiry = new Date(parseInt(ddmmyyyyMatch[3], 10), parseInt(ddmmyyyyMatch[2], 10) - 1, parseInt(ddmmyyyyMatch[1], 10));
-      } else {
-        expiry = new Date(expiryDateStr);
-      }
-      expiry.setHours(0, 0, 0, 0);
-
-      const diffTime = expiry.getTime() - today.getTime();
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      return Math.max(0, diffDays);
-    } catch {
-      return 365;
-    }
+    return Math.max(0, calculateDaysRemainingIST(expiryDateStr));
   };
 
   // Helper to clean digits
@@ -281,7 +265,7 @@ export const NumberHistoryTab: React.FC<NumberHistoryTabProps> = ({
     { id: 'daily', label: "Today's", desc: 'From 12:00 AM' },
     { id: 'weekly', label: 'Weekly', desc: 'Current Week' },
     { id: 'monthly', label: 'Monthly', desc: 'Current Month' },
-    { id: 'yearly', label: 'Yearly', desc: `Year ${new Date().getFullYear()}` },
+    { id: 'yearly', label: 'Yearly', desc: `Year ${getISTParts().year}` },
   ];
 
   return (

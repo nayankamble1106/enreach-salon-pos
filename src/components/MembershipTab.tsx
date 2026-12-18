@@ -23,7 +23,13 @@ import {
   DollarSign,
   AlertCircle,
 } from 'lucide-react';
-import { formatIndianDate, formatIndianDateTime, parseDateToTimestamp } from '../utils/dateUtils';
+import {
+  formatIndianDate,
+  formatIndianDateTime,
+  getTodayISTInputDate,
+  istTimestampFromParts,
+  calculateDaysRemainingIST,
+} from '../utils/dateUtils';
 import { cleanNumberInput, parseSafeInt } from '../utils/numberUtils';
 import { generateInvoiceNumber } from '../utils/orderUtils';
 import { SALON_SERVICES } from '../data/mockData';
@@ -229,7 +235,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [formName, setFormName] = useState('');
   const [formPhone, setFormPhone] = useState('');
-  const [formStartDate, setFormStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [formStartDate, setFormStartDate] = useState(() => getTodayISTInputDate());
   const [formDurationDays, setFormDurationDays] = useState<number>(365);
   const [formError, setFormError] = useState('');
 
@@ -286,14 +292,14 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
     setSelectedEligibleServices((prev) => prev.filter((_, i) => i !== index));
   };
 
-  // Dynamic Auto-Calculation of VIP Membership Expiry / End Date
+  // Dynamic Auto-Calculation of VIP Membership Expiry / End Date in IST
   const calculatedEndDate = useMemo(() => {
     if (!formStartDate) return '';
     try {
       const [year, month, day] = formStartDate.split('-').map(Number);
-      const start = new Date(year, month - 1, day);
-      const end = new Date(start.getTime() + formDurationDays * 24 * 60 * 60 * 1000);
-      return formatIndianDate(end);
+      const startTs = istTimestampFromParts(year, month - 1, day);
+      const endTs = startTs + formDurationDays * 24 * 60 * 60 * 1000;
+      return formatIndianDate(endTs);
     } catch {
       return '';
     }
@@ -303,7 +309,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
     if (!formStartDate) return '';
     try {
       const [year, month, day] = formStartDate.split('-').map(Number);
-      return formatIndianDate(new Date(year, month - 1, day));
+      return formatIndianDate(istTimestampFromParts(year, month - 1, day));
     } catch {
       return '';
     }
@@ -357,7 +363,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
 
     setFormName('');
     setFormPhone('');
-    setFormStartDate(new Date().toISOString().split('T')[0]);
+    setFormStartDate(getTodayISTInputDate());
     setFormDurationDays(365);
     setIsAddModalOpen(false);
 
@@ -537,17 +543,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
   }, [loyaltyPassesList, passFilterStatus, searchQuery]);
 
   const getDaysRemaining = (expiryDateStr: string) => {
-    try {
-      const now = new Date();
-      now.setHours(0, 0, 0, 0);
-      const expiryTimestamp = parseDateToTimestamp(expiryDateStr);
-      const expiry = new Date(expiryTimestamp);
-      expiry.setHours(0, 0, 0, 0);
-      const diffMs = expiry.getTime() - now.getTime();
-      return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-    } catch {
-      return 365;
-    }
+    return calculateDaysRemainingIST(expiryDateStr);
   };
 
   const memberOrders = selectedMember
@@ -1014,7 +1010,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
                       <span>
                         Paid: <strong>{pass.paidVisits}</strong> + Bonus: <strong className="text-amber-700">+{pass.bonusVisits}</strong>
                       </span>
-                      <span>Created: {pass.createdAt}</span>
+                      <span>Created: {formatIndianDate(pass.createdAt)}</span>
                     </div>
                   </div>
                 </div>
@@ -1426,7 +1422,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Created:</span>
-                  <span>{selectedHistoryPass.createdAt}</span>
+                  <span>{formatIndianDate(selectedHistoryPass.createdAt)}</span>
                 </div>
               </div>
 
@@ -1446,7 +1442,7 @@ export const MembershipTab: React.FC<MembershipTabProps> = ({
                           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">
                             Visit #{log.visitNumber}
                           </span>
-                          <span className="text-[10px] text-slate-400 block">{log.date}</span>
+                          <span className="text-[10px] text-slate-400 block">{formatIndianDateTime(log.date)}</span>
                         </div>
                       </div>
                     ))
