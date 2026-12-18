@@ -121,11 +121,16 @@ export interface SalonFirebaseBridge {
   isInitialized: boolean;
   toFirebaseKey: (key: string) => string;
   syncOrder: (order: Order) => Promise<unknown>;
+  syncExpense?: (expense: ExpenseItem) => Promise<unknown>;
+  syncExpenses?: (expensesList: ExpenseItem[]) => Promise<unknown>;
+  deleteExpense?: (expenseId: string) => Promise<unknown>;
+  getExpenses?: () => ExpenseItem[];
   syncMembership: (member: MembershipRecord) => Promise<unknown>;
   syncStaffMembers: (staffList: StaffMember[]) => Promise<unknown>;
   syncStaffServiceRecord: (staffName: string, record: StaffServiceRecord) => Promise<unknown>;
   syncServices?: (servicesList: SalonService[]) => Promise<unknown>;
   syncServicesList?: (servicesList: SalonService[]) => Promise<unknown>;
+  seedServicesIfEmpty?: (defaultServices: SalonService[]) => Promise<unknown>;
   syncServiceItem?: (service: SalonService) => Promise<unknown>;
   deleteServiceItem?: (serviceId: string) => Promise<unknown>;
   syncCategories?: (categoriesList: string[]) => Promise<unknown>;
@@ -148,6 +153,7 @@ declare global {
   interface Window {
     salonFirebase?: SalonFirebaseBridge;
     __salonLastFirebaseOrders?: Order[];
+    __salonLastFirebaseExpenses?: ExpenseItem[];
     __salonLastFirebaseMembers?: MembershipRecord[];
     __salonLastFirebaseLoyaltyPasses?: LoyaltyPass[];
     __salonLastFirebaseStaff?: StaffMember[];

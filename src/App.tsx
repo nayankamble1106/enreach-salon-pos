@@ -31,12 +31,6 @@ import {
   deleteStaffServiceFromCloud,
   forceClearHistoryLocalStorage,
   isLiveOrder,
-  syncExpenseToCloud,
-  syncMultipleExpensesToCloud,
-  fetchExpensesFromCloud,
-  deleteExpenseFromCloud,
-  syncServicesToCloud,
-  fetchServicesFromCloud,
   syncCategoriesToCloud,
   fetchCategoriesFromCloud,
 } from './services/supabase';
@@ -161,18 +155,9 @@ export default function App() {
     return [];
   });
 
-  // Services Catalog State (Synced with Firebase Realtime Database & Cached Offline)
+  // Services Catalog State (Synced with Firebase Realtime Database "services" node & Cached Offline)
   const [services, setServices] = useState<SalonService[]>(() => {
     try {
-      const storedVersion = safeGetItem('backstage_services_version');
-      if (storedVersion !== 'v3_updated_services_catalog') {
-        safeSetItem('backstage_services_version', 'v3_updated_services_catalog');
-        safeSetItem('backstage_services', JSON.stringify(SALON_SERVICES));
-        if (typeof window !== 'undefined' && window.salonFirebase?.syncServicesList) {
-          window.salonFirebase.syncServicesList(SALON_SERVICES);
-        }
-        return SALON_SERVICES;
-      }
       if (typeof window !== 'undefined' && window.__salonLastFirebaseServices && window.__salonLastFirebaseServices.length > 0) {
         return window.__salonLastFirebaseServices;
       }
@@ -204,12 +189,11 @@ export default function App() {
     return [];
   });
 
-  // Service Manager CRUD Handlers with Instant Multi-Device Cloud Sync
+  // Service Manager CRUD Handlers with Instant Multi-Device Firebase RTDB Sync
   const handleAddService = (newService: SalonService) => {
     setServices((prev) => {
       const updated = [...prev, newService];
       safeSetItem('backstage_services', JSON.stringify(updated));
-      syncServicesToCloud(updated).catch(() => {});
       return updated;
     });
     if (typeof window !== 'undefined' && window.salonFirebase) {
@@ -221,7 +205,6 @@ export default function App() {
     setServices((prev) => {
       const updated = prev.map((s) => (s.id === updatedService.id ? updatedService : s));
       safeSetItem('backstage_services', JSON.stringify(updated));
-      syncServicesToCloud(updated).catch(() => {});
       return updated;
     });
     if (typeof window !== 'undefined' && window.salonFirebase) {
@@ -233,7 +216,6 @@ export default function App() {
     setServices((prev) => {
       const updated = prev.filter((s) => s.id !== serviceId);
       safeSetItem('backstage_services', JSON.stringify(updated));
-      syncServicesToCloud(updated).catch(() => {});
       return updated;
     });
     // Remove from cart if item is currently in cart
@@ -342,6 +324,10 @@ export default function App() {
         if (fbServices && fbServices.length > 0) {
           setServices(fbServices);
         }
+        const fbExpenses = window.salonFirebase.getExpenses?.();
+        if (fbExpenses && fbExpenses.length > 0) {
+          setExpenses(fbExpenses);
+        }
         const fbCats = window.salonFirebase.getCategories?.();
         if (fbCats && fbCats.length > 0) {
           setCustomCategories(fbCats);
@@ -350,12 +336,10 @@ export default function App() {
 
       // 2. Fetch from cloud storage mirror ONLY if Supabase is configured
       if (isSupabaseConfigured()) {
-        const [salesRes, memberRes, expensesRes, staffRes, servicesRes, catsRes] = await Promise.all([
+        const [salesRes, memberRes, staffRes, catsRes] = await Promise.all([
           fetchSalesFromCloud(),
           fetchMembershipsFromCloud(),
-          fetchExpensesFromCloud(),
           fetchStaffServicesFromCloud(),
-          fetchServicesFromCloud(),
           fetchCategoriesFromCloud(),
         ]);
 
@@ -390,23 +374,6 @@ export default function App() {
           });
         }
 
-        if (expensesRes.expenses && expensesRes.expenses.length > 0) {
-          setExpenses((prev) => {
-            const merged = [...prev];
-            expensesRes.expenses.forEach((ce) => {
-              const idx = merged.findIndex((m) => m.id === ce.id);
-              if (idx >= 0) {
-                merged[idx] = ce;
-              } else {
-                merged.push(ce);
-              }
-            });
-            merged.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-            safeSetItem('enreach_daily_expenses', JSON.stringify(merged));
-            return merged;
-          });
-        }
-
         if (staffRes.records && staffRes.records.length > 0) {
           setStaffMembers((prev) => {
             const updated = prev.map((s) => {
@@ -425,22 +392,6 @@ export default function App() {
             });
             safeSetItem('backstage_staff_performance', JSON.stringify(updated));
             return updated;
-          });
-        }
-
-        if (servicesRes.services && servicesRes.services.length > 0) {
-          setServices((prev) => {
-            const merged = [...prev];
-            servicesRes.services!.forEach((cs) => {
-              const idx = merged.findIndex((m) => m.id === cs.id);
-              if (idx >= 0) {
-                merged[idx] = cs;
-              } else {
-                merged.push(cs);
-              }
-            });
-            safeSetItem('backstage_services', JSON.stringify(merged));
-            return merged;
           });
         }
 
@@ -591,9 +542,12 @@ export default function App() {
   // Edit Services Mode (Shared with Members & Loyalty section for deletion access)
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
 
-  // Daily Expenses State & Handlers
+  // Daily Expenses State & Handlers (Real-time Firebase RTDB "expenses" node)
   const [expenses, setExpenses] = useState<ExpenseItem[]>(() => {
     try {
+      if (typeof window !== 'undefined' && window.__salonLastFirebaseExpenses && window.__salonLastFirebaseExpenses.length > 0) {
+        return window.__salonLastFirebaseExpenses;
+      }
       const saved = safeGetItem('enreach_daily_expenses');
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -606,24 +560,29 @@ export default function App() {
   });
 
   const handleAddExpenses = (newExpenses: Omit<ExpenseItem, 'id' | 'createdAt'>[]) => {
-    const created: ExpenseItem[] = newExpenses.map((exp) => ({
-      id: `exp-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+    const baseTime = Date.now();
+    const created: ExpenseItem[] = newExpenses.map((exp, idx) => ({
+      id: `exp-${baseTime}-${idx}-${Math.random().toString(36).substr(2, 6)}`,
       name: exp.name.trim(),
       amount: exp.amount,
       date: exp.date || new Date().toISOString(),
-      createdAt: Date.now(),
+      createdAt: baseTime + idx,
     }));
 
     setExpenses((prev) => {
-      const updated = [...created, ...prev];
+      const updated = [...created, ...prev].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       safeSetItem('enreach_daily_expenses', JSON.stringify(updated));
       return updated;
     });
 
-    // Instant Multi-Device Push to Supabase Cloud
-    syncMultipleExpensesToCloud(created).catch((err) => {
-      console.warn('Cloud sync expenses error:', err);
-    });
+    // Instant Multi-Device Real-Time Push to Firebase Realtime Database ("expenses" node)
+    if (typeof window !== 'undefined' && window.salonFirebase) {
+      if (window.salonFirebase.syncExpenses) {
+        window.salonFirebase.syncExpenses(created);
+      } else if (window.salonFirebase.syncExpense) {
+        created.forEach((exp) => window.salonFirebase?.syncExpense?.(exp));
+      }
+    }
   };
 
   const handleUpdateExpense = (updatedExpense: ExpenseItem) => {
@@ -633,10 +592,10 @@ export default function App() {
       return updated;
     });
 
-    // Instant Multi-Device Push to Supabase Cloud
-    syncExpenseToCloud(updatedExpense).catch((err) => {
-      console.warn('Cloud sync expense error:', err);
-    });
+    // Instant Multi-Device Real-Time Push to Firebase Realtime Database ("expenses" node)
+    if (typeof window !== 'undefined' && window.salonFirebase?.syncExpense) {
+      window.salonFirebase.syncExpense(updatedExpense);
+    }
   };
 
   const handleDeleteExpense = (expenseId: string) => {
@@ -646,21 +605,27 @@ export default function App() {
       return updated;
     });
 
-    // Instant Multi-Device Delete from Supabase Cloud
-    deleteExpenseFromCloud(expenseId).catch((err) => {
-      console.warn('Cloud delete expense error:', err);
-    });
+    // Instant Multi-Device Real-Time Delete from Firebase Realtime Database ("expenses" node)
+    if (typeof window !== 'undefined' && window.salonFirebase?.deleteExpense) {
+      window.salonFirebase.deleteExpense(expenseId);
+    }
   };
 
   // Multi-Device Real-time Firebase Synchronization Listeners
   useEffect(() => {
-    // 1. Initial check if Firebase already loaded data
+    // 1. Initial check if Firebase already loaded data & safe seed for services only if Firebase is empty
     if (typeof window !== 'undefined') {
+      if (window.salonFirebase?.seedServicesIfEmpty) {
+        window.salonFirebase.seedServicesIfEmpty(SALON_SERVICES);
+      }
       if (window.__salonLastFirebaseStaff && window.__salonLastFirebaseStaff.length > 0) {
         setStaffMembers(window.__salonLastFirebaseStaff);
       }
       if (window.__salonLastFirebaseServices && window.__salonLastFirebaseServices.length > 0) {
         setServices(window.__salonLastFirebaseServices);
+      }
+      if (window.__salonLastFirebaseExpenses && window.__salonLastFirebaseExpenses.length > 0) {
+        setExpenses(window.__salonLastFirebaseExpenses);
       }
       if (window.__salonLastFirebaseCategories && window.__salonLastFirebaseCategories.length > 0) {
         setCustomCategories(window.__salonLastFirebaseCategories);
@@ -693,6 +658,28 @@ export default function App() {
       }
     };
 
+    const handleFirebaseExpenses = (e: CustomEvent<ExpenseItem[]>) => {
+      if (Array.isArray(e.detail)) {
+        const sorted = [...e.detail].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setExpenses(sorted);
+        safeSetItem('enreach_daily_expenses', JSON.stringify(sorted));
+      }
+    };
+
+    const handleFirebaseExpenseAdded = (e: CustomEvent<ExpenseItem>) => {
+      const added = e.detail;
+      if (added && added.id) {
+        setExpenses((prev) => {
+          if (prev.some((exp) => exp.id === added.id)) {
+            return prev;
+          }
+          const sorted = [added, ...prev].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          safeSetItem('enreach_daily_expenses', JSON.stringify(sorted));
+          return sorted;
+        });
+      }
+    };
+
     const handleFirebaseMembers = (e: CustomEvent<MembershipRecord[]>) => {
       if (Array.isArray(e.detail) && e.detail.length > 0) {
         setMemberships(e.detail);
@@ -719,6 +706,7 @@ export default function App() {
     const handleFirebaseServices = (e: CustomEvent<SalonService[]>) => {
       if (Array.isArray(e.detail) && e.detail.length > 0) {
         setServices(e.detail);
+        safeSetItem('backstage_services', JSON.stringify(e.detail));
       }
     };
 
@@ -736,6 +724,8 @@ export default function App() {
 
     window.addEventListener('salon:firebase-orders-updated', handleFirebaseOrders as EventListener);
     window.addEventListener('salon:firebase-order-added', handleFirebaseOrderAdded as EventListener);
+    window.addEventListener('salon:firebase-expenses-updated', handleFirebaseExpenses as EventListener);
+    window.addEventListener('salon:firebase-expense-added', handleFirebaseExpenseAdded as EventListener);
     window.addEventListener('salon:firebase-memberships-updated', handleFirebaseMembers as EventListener);
     window.addEventListener('salon:firebase-loyalty-passes-updated', handleFirebaseLoyaltyPasses as EventListener);
     window.addEventListener('salon:firebase-staff-updated', handleFirebaseStaff as EventListener);
@@ -745,6 +735,8 @@ export default function App() {
     return () => {
       window.removeEventListener('salon:firebase-orders-updated', handleFirebaseOrders as EventListener);
       window.removeEventListener('salon:firebase-order-added', handleFirebaseOrderAdded as EventListener);
+      window.removeEventListener('salon:firebase-expenses-updated', handleFirebaseExpenses as EventListener);
+      window.removeEventListener('salon:firebase-expense-added', handleFirebaseExpenseAdded as EventListener);
       window.removeEventListener('salon:firebase-memberships-updated', handleFirebaseMembers as EventListener);
       window.removeEventListener('salon:firebase-loyalty-passes-updated', handleFirebaseLoyaltyPasses as EventListener);
       window.removeEventListener('salon:firebase-staff-updated', handleFirebaseStaff as EventListener);

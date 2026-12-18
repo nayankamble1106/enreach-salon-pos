@@ -110,6 +110,7 @@
 
         // Fast in-memory mirrors
         window.__salonLastFirebaseOrders = [];
+        window.__salonLastFirebaseExpenses = [];
         window.__salonLastFirebaseMembers = [];
         window.__salonLastFirebaseLoyaltyPasses = [];
         window.__salonLastFirebaseStaff = [];
@@ -359,16 +360,125 @@
             });
           },
 
+          // Daily Expenses sync on Firebase RTDB "expenses" node
+          syncExpense: function(expense) {
+            if (!expense || !expense.id) return Promise.resolve();
+            const key = toFirebaseKey(expense.id);
+            var cleanExpense;
+            try {
+              cleanExpense = JSON.parse(JSON.stringify(expense));
+            } catch (e) {
+              cleanExpense = Object.assign({}, expense);
+            }
+
+            let found = false;
+            for (let i = 0; i < window.__salonLastFirebaseExpenses.length; i++) {
+              if (window.__salonLastFirebaseExpenses[i].id === cleanExpense.id) {
+                window.__salonLastFirebaseExpenses[i] = cleanExpense;
+                found = true;
+                break;
+              }
+            }
+            if (!found) {
+              window.__salonLastFirebaseExpenses.unshift(cleanExpense);
+            }
+            window.__salonLastFirebaseExpenses.sort(function(a, b) {
+              return (b.createdAt || 0) - (a.createdAt || 0);
+            });
+            try {
+              localStorage.setItem('enreach_daily_expenses', JSON.stringify(window.__salonLastFirebaseExpenses));
+            } catch (e) {}
+
+            addToOfflineQueue({ type: 'expense', id: cleanExpense.id, data: cleanExpense, timestamp: Date.now() });
+
+            if (!db) return Promise.resolve();
+            const promise = db.ref('expenses/' + key).set(cleanExpense);
+            promise.then(function() {
+              removeFromOfflineQueue('expense', cleanExpense.id);
+              console.log('[Firebase RTDB] Instant push success for expense:', cleanExpense.id);
+            }).catch(function(err) {
+              console.warn('[Firebase RTDB] Expense write pending (offline queue active):', err);
+            });
+            return promise;
+          },
+
+          syncExpenses: function(expensesList) {
+            if (!Array.isArray(expensesList) || expensesList.length === 0) return Promise.resolve();
+            const updates = {};
+            expensesList.forEach(function(exp) {
+              if (!exp || !exp.id) return;
+              var cleanExp;
+              try {
+                cleanExp = JSON.parse(JSON.stringify(exp));
+              } catch (e) {
+                cleanExp = Object.assign({}, exp);
+              }
+              let found = false;
+              for (let i = 0; i < window.__salonLastFirebaseExpenses.length; i++) {
+                if (window.__salonLastFirebaseExpenses[i].id === cleanExp.id) {
+                  window.__salonLastFirebaseExpenses[i] = cleanExp;
+                  found = true;
+                  break;
+                }
+              }
+              if (!found) {
+                window.__salonLastFirebaseExpenses.unshift(cleanExp);
+              }
+              addToOfflineQueue({ type: 'expense', id: cleanExp.id, data: cleanExp, timestamp: Date.now() });
+              updates[toFirebaseKey(cleanExp.id)] = cleanExp;
+            });
+
+            window.__salonLastFirebaseExpenses.sort(function(a, b) {
+              return (b.createdAt || 0) - (a.createdAt || 0);
+            });
+            try {
+              localStorage.setItem('enreach_daily_expenses', JSON.stringify(window.__salonLastFirebaseExpenses));
+            } catch (e) {}
+
+            if (!db) return Promise.resolve();
+            const promise = db.ref('expenses').update(updates);
+            promise.then(function() {
+              expensesList.forEach(function(exp) {
+                if (exp && exp.id) removeFromOfflineQueue('expense', exp.id);
+              });
+              console.log('[Firebase RTDB] Batch push success for expenses:', expensesList.length);
+            }).catch(function(err) {
+              console.warn('[Firebase RTDB] Batch expenses write pending (offline queue active):', err);
+            });
+            return promise;
+          },
+
+          deleteExpense: function(expenseId) {
+            if (!expenseId) return Promise.resolve();
+            window.__salonLastFirebaseExpenses = (window.__salonLastFirebaseExpenses || []).filter(function(e) {
+              return e.id !== expenseId;
+            });
+            try {
+              localStorage.setItem('enreach_daily_expenses', JSON.stringify(window.__salonLastFirebaseExpenses));
+            } catch (e) {}
+            removeFromOfflineQueue('expense', expenseId);
+            if (!db) return Promise.resolve();
+            return db.ref('expenses/' + toFirebaseKey(expenseId)).remove().catch(function(err) {
+              console.warn('[Firebase RTDB] expense delete warning:', err);
+            });
+          },
+
           syncServices: function(servicesList) {
             if (!Array.isArray(servicesList)) return Promise.resolve();
-            window.__salonLastFirebaseServices = servicesList;
+            var cleanList;
             try {
-              localStorage.setItem('backstage_services', JSON.stringify(servicesList));
+              cleanList = JSON.parse(JSON.stringify(servicesList));
+            } catch (e) {
+              cleanList = servicesList;
+            }
+            window.__salonLastFirebaseServices = cleanList;
+            try {
+              localStorage.setItem('backstage_services', JSON.stringify(cleanList));
             } catch (e) {}
 
             if (!db) return Promise.resolve();
             const updates = {};
-            servicesList.forEach(function(s) {
+            cleanList.forEach(function(s) {
               if (s && s.id) {
                 updates[toFirebaseKey(s.id)] = s;
               }
@@ -378,28 +488,72 @@
             });
           },
 
+          seedServicesIfEmpty: function(defaultServices) {
+            if (!db || !Array.isArray(defaultServices) || defaultServices.length === 0) return Promise.resolve();
+            return db.ref('services').once('value').then(function(snapshot) {
+              const val = snapshot.val();
+              const hasExisting = val && Object.keys(val).length > 0;
+              if (hasExisting) {
+                return;
+              }
+              var cleanList;
+              try {
+                cleanList = JSON.parse(JSON.stringify(defaultServices));
+              } catch (e) {
+                cleanList = defaultServices;
+              }
+              const updates = {};
+              cleanList.forEach(function(s) {
+                if (s && s.id) {
+                  updates[toFirebaseKey(s.id)] = s;
+                }
+              });
+              window.__salonLastFirebaseServices = cleanList;
+              try {
+                localStorage.setItem('backstage_services', JSON.stringify(cleanList));
+              } catch (e) {}
+              return db.ref('services').set(updates);
+            }).catch(function(err) {
+              console.warn('[Firebase RTDB] seedServicesIfEmpty warning:', err);
+            });
+          },
+
           syncServiceItem: function(service) {
             if (!service || !service.id) return Promise.resolve();
             const key = toFirebaseKey(service.id);
+            var cleanService;
+            try {
+              cleanService = JSON.parse(JSON.stringify(service));
+            } catch (e) {
+              cleanService = Object.assign({}, service);
+            }
+
             let found = false;
             for (let i = 0; i < window.__salonLastFirebaseServices.length; i++) {
-              if (window.__salonLastFirebaseServices[i].id === service.id) {
-                window.__salonLastFirebaseServices[i] = service;
+              if (window.__salonLastFirebaseServices[i].id === cleanService.id) {
+                window.__salonLastFirebaseServices[i] = cleanService;
                 found = true;
                 break;
               }
             }
             if (!found) {
-              window.__salonLastFirebaseServices.push(service);
+              window.__salonLastFirebaseServices.push(cleanService);
             }
             try {
               localStorage.setItem('backstage_services', JSON.stringify(window.__salonLastFirebaseServices));
             } catch (e) {}
 
+            addToOfflineQueue({ type: 'service', id: cleanService.id, data: cleanService, timestamp: Date.now() });
+
             if (!db) return Promise.resolve();
-            return db.ref('services/' + key).set(service).catch(function(err) {
+            const promise = db.ref('services/' + key).set(cleanService);
+            promise.then(function() {
+              removeFromOfflineQueue('service', cleanService.id);
+              console.log('[Firebase RTDB] Service item synced:', cleanService.id);
+            }).catch(function(err) {
               console.warn('[Firebase RTDB] service item sync warning:', err);
             });
+            return promise;
           },
 
           deleteServiceItem: function(serviceId) {
@@ -410,6 +564,7 @@
             try {
               localStorage.setItem('backstage_services', JSON.stringify(window.__salonLastFirebaseServices));
             } catch (e) {}
+            removeFromOfflineQueue('service', serviceId);
 
             if (!db) return Promise.resolve();
             return db.ref('services/' + toFirebaseKey(serviceId)).remove().catch(function(err) {
@@ -431,13 +586,19 @@
 
           syncServicesList: function(servicesList) {
             if (!Array.isArray(servicesList)) return Promise.resolve();
-            window.__salonLastFirebaseServices = servicesList;
+            var cleanList;
             try {
-              localStorage.setItem('backstage_services', JSON.stringify(servicesList));
+              cleanList = JSON.parse(JSON.stringify(servicesList));
+            } catch (e) {
+              cleanList = servicesList;
+            }
+            window.__salonLastFirebaseServices = cleanList;
+            try {
+              localStorage.setItem('backstage_services', JSON.stringify(cleanList));
             } catch (e) {}
             if (!db) return Promise.resolve();
             const updates = {};
-            servicesList.forEach(function(s) {
+            cleanList.forEach(function(s) {
               if (s && s.id) {
                 updates[toFirebaseKey(s.id)] = s;
               }
@@ -449,6 +610,9 @@
 
           getOrders: function() {
             return window.__salonLastFirebaseOrders || [];
+          },
+          getExpenses: function() {
+            return window.__salonLastFirebaseExpenses || [];
           },
           getMemberships: function() {
             return window.__salonLastFirebaseMembers || [];
@@ -474,6 +638,7 @@
 
         // 2. Persistent Realtime WebSocket Listeners
         const ordersRef = db.ref('orders');
+        const expensesRef = db.ref('expenses');
         const membersRef = db.ref('memberships');
         const loyaltyPassesRef = db.ref('loyalty_passes');
         const staffRef = db.ref('staff_members');
@@ -483,6 +648,7 @@
         try {
           // Keep active socket pipe open and synchronized
           ordersRef.keepSynced(true);
+          expensesRef.keepSynced(true);
           membersRef.keepSynced(true);
           loyaltyPassesRef.keepSynced(true);
           staffRef.keepSynced(true);
@@ -670,7 +836,66 @@
           }
         });
 
-        // F. Services & Categories Listeners for multi-device realtime sync
+        // F. Services, Categories & Daily Expenses Listeners for multi-device realtime sync
+        expensesRef.on('child_added', function(snapshot) {
+          const newExp = snapshot.val();
+          if (!newExp || !newExp.id) return;
+          const exists = window.__salonLastFirebaseExpenses.some(function(e) {
+            return e.id === newExp.id;
+          });
+          if (!exists) {
+            window.__salonLastFirebaseExpenses.unshift(newExp);
+            window.__salonLastFirebaseExpenses.sort(function(a, b) {
+              return (b.createdAt || 0) - (a.createdAt || 0);
+            });
+            window.dispatchEvent(new CustomEvent('salon:firebase-expense-added', { detail: newExp }));
+            window.dispatchEvent(new CustomEvent('salon:firebase-expenses-updated', { detail: window.__salonLastFirebaseExpenses }));
+            try {
+              localStorage.setItem('enreach_daily_expenses', JSON.stringify(window.__salonLastFirebaseExpenses));
+            } catch (e) {}
+          }
+        }, function(err) {
+          console.warn('[Firebase RTDB] child_added expenses error:', err);
+        });
+
+        expensesRef.on('child_changed', function(snapshot) {
+          const updatedExp = snapshot.val();
+          if (!updatedExp || !updatedExp.id) return;
+          for (let i = 0; i < window.__salonLastFirebaseExpenses.length; i++) {
+            if (window.__salonLastFirebaseExpenses[i].id === updatedExp.id) {
+              window.__salonLastFirebaseExpenses[i] = updatedExp;
+              break;
+            }
+          }
+          window.__salonLastFirebaseExpenses.sort(function(a, b) {
+            return (b.createdAt || 0) - (a.createdAt || 0);
+          });
+          window.dispatchEvent(new CustomEvent('salon:firebase-expenses-updated', { detail: window.__salonLastFirebaseExpenses }));
+          try {
+            localStorage.setItem('enreach_daily_expenses', JSON.stringify(window.__salonLastFirebaseExpenses));
+          } catch (e) {}
+        });
+
+        expensesRef.on('value', function(snapshot) {
+          const val = snapshot.val();
+          const list = [];
+          if (val) {
+            Object.keys(val).forEach(function(k) {
+              if (val[k] && val[k].id) list.push(val[k]);
+            });
+          }
+          list.sort(function(a, b) {
+            return (b.createdAt || 0) - (a.createdAt || 0);
+          });
+          window.__salonLastFirebaseExpenses = list;
+          window.dispatchEvent(new CustomEvent('salon:firebase-expenses-updated', { detail: list }));
+          try {
+            localStorage.setItem('enreach_daily_expenses', JSON.stringify(list));
+          } catch (e) {}
+        }, function(err) {
+          console.warn('[Firebase RTDB] expenses value error:', err);
+        });
+
         servicesRef.on('value', function(snapshot) {
           const val = snapshot.val();
           const list = [];
@@ -722,6 +947,16 @@
               const k = toFirebaseKey(item.id);
               db.ref('orders/' + k).set(item.data).then(function() {
                 removeFromOfflineQueue('order', item.id);
+              }).catch(function() {});
+            } else if (item.type === 'expense' && item.data) {
+              const k = toFirebaseKey(item.id);
+              db.ref('expenses/' + k).set(item.data).then(function() {
+                removeFromOfflineQueue('expense', item.id);
+              }).catch(function() {});
+            } else if (item.type === 'service' && item.data) {
+              const k = toFirebaseKey(item.id);
+              db.ref('services/' + k).set(item.data).then(function() {
+                removeFromOfflineQueue('service', item.id);
               }).catch(function() {});
             } else if (item.type === 'membership' && item.data) {
               const k = toFirebaseKey(item.id);
