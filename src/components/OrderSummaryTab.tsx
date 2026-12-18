@@ -27,7 +27,6 @@ import { getNextOrderNumber } from '../utils/orderUtils';
 import { formatIndianDate, formatIndianDateTime, parseDateToTimestamp } from '../utils/dateUtils';
 import { cleanNumberInput, parseSafeNumber } from '../utils/numberUtils';
 import { getUniqueStaffNames } from '../utils/whatsappReceipt';
-import { lookupCustomerNameByPhone } from '../services/supabase';
 
 interface OrderSummaryTabProps {
   cartItems: CartItem[];
@@ -181,7 +180,7 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
   }, [detectedExistingMember, detectedLoyaltyPass, lastAutoDetectedPhone, clientName]);
 
   // Customer Name Auto-Fill via Phone Number Lookup (300ms Debounce)
-  // Searches existing local sales history and Supabase public.orders table
+  // Searches existing Firebase-synced sales history, memberships, and loyalty passes
   useEffect(() => {
     const rawPhone = clientPhone.trim();
     if (!rawPhone) {
@@ -189,13 +188,13 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
       return;
     }
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       const cleanEntered = normalizeDigits(rawPhone);
       if (!cleanEntered || cleanEntered.length < 5) return;
 
       let foundName = '';
 
-      // 1. Search existing local sales history first
+      // 1. Search Firebase-synced sales history first
       if (existingOrders && existingOrders.length > 0) {
         for (const ord of existingOrders) {
           const ordDigits = normalizeDigits(ord.clientPhone || '');
@@ -218,7 +217,7 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
         }
       }
 
-      // 2. Also search memberships if not yet found in orders
+      // 2. Also search Firebase-synced memberships if not yet found in orders
       if (!foundName && memberships && memberships.length > 0) {
         const mem = memberships.find((m) => {
           const mDigits = normalizeDigits(m.clientPhone || '');
@@ -234,26 +233,30 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
         }
       }
 
-      // 3. Search Supabase public.orders table for any matching customer_phone
-      if (!foundName) {
-        try {
-          const cloudName = await lookupCustomerNameByPhone(cleanEntered);
-          if (cloudName && cloudName.trim()) {
-            foundName = cloudName.trim();
-          }
-        } catch (err) {
-          console.warn('Customer phone lookup error:', err);
+      // 3. Also search Firebase-synced loyalty passes if not yet found
+      if (!foundName && loyaltyPassesList && loyaltyPassesList.length > 0) {
+        const pass = loyaltyPassesList.find((p) => {
+          const pDigits = normalizeDigits(p.clientPhone || '');
+          return (
+            pDigits === cleanEntered ||
+            (pDigits.length >= 10 && cleanEntered.length >= 10 && pDigits.slice(-10) === cleanEntered.slice(-10)) ||
+            pDigits.endsWith(cleanEntered) ||
+            cleanEntered.endsWith(pDigits)
+          );
+        });
+        if (pass?.clientName && pass.clientName.trim() && pass.clientName.toLowerCase() !== 'walk-in client') {
+          foundName = pass.clientName.trim();
         }
       }
 
-      // If a matching record with a known customer_name is found, automatically set Customer Name
+      // If a matching record with a known clientName is found, automatically set Customer Name
       if (foundName) {
         setClientName(foundName);
       }
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [clientPhone, existingOrders, memberships]);
+  }, [clientPhone, existingOrders, memberships, loyaltyPassesList]);
 
   // Helper: check if a cart item matches ANY eligible service on the active pass
   const isItemPassEligible = (item: CartItem): boolean => {
@@ -537,10 +540,6 @@ export const OrderSummaryTab: React.FC<OrderSummaryTabProps> = ({
           completedOrder: newOrder,
         });
       }
-    }
-
-    if (typeof window !== 'undefined' && window.salonFirebase) {
-      window.salonFirebase.syncOrder(newOrder);
     }
 
     onCompleteOrder(newOrder);

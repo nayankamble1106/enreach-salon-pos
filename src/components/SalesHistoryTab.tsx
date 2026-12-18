@@ -33,8 +33,6 @@ import {
   AVAILABLE_YEARS,
   DEFAULT_SELECTED_YEAR,
 } from '../utils/dateUtils';
-import { SupabaseConfigModal } from './SupabaseConfigModal';
-import { resetCloudOrders, isSupabaseConfigured } from '../services/supabase';
 
 interface SalesHistoryTabProps {
   orders: Order[];
@@ -66,7 +64,6 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
   const [selectedTimeframe, setSelectedTimeframe] = useState<SalesTimeframe>('monthly');
   const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_SELECTED_YEAR);
   const [searchTerm, setSearchTerm] = useState('');
-  const [showConfigModal, setShowConfigModal] = useState(false);
   const [isProductionResetModalOpen, setIsProductionResetModalOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [resetToastMessage, setResetToastMessage] = useState<string | null>(null);
@@ -144,7 +141,6 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
         await onResetProductionData();
       } else {
         onUpdateOrders([]);
-        await resetCloudOrders();
         if (typeof window !== 'undefined' && window.salonFirebase?.resetOrders) {
           await window.salonFirebase.resetOrders();
         }
@@ -405,7 +401,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
         </div>
       )}
 
-      {/* Cloud Database Status & Quick Sync Banner */}
+      {/* Cloud Database Status Banner */}
       <div className="bg-slate-900 text-white rounded-2xl p-3.5 sm:p-4 shadow-sm border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
@@ -414,45 +410,33 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs sm:text-sm font-bold tracking-tight text-white flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${isSupabaseConfigured() ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                {isSupabaseConfigured() ? 'Supabase Cloud Database' : 'Cloud In-Memory Database'}
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                Firebase Realtime Database
               </span>
-              <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${isSupabaseConfigured() ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' : 'bg-amber-950 text-amber-300 border border-amber-800'}`}>
-                0% Phone Memory
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800">
+                Live Sync
               </span>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {isSupabaseConfigured()
-                ? 'Multi-year bills & client records securely synced • Zero phone disk lag'
-                : 'Zero-config preview mode active • All bills, memberships & staff sales work seamlessly in RAM'}
+              All orders, expenses, memberships &amp; staff records sync in real time across devices
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-auto">
-          {onRefreshCloud && (
+        {onRefreshCloud && (
+          <div className="flex items-center gap-2 self-end sm:self-auto">
             <button
               type="button"
               onClick={onRefreshCloud}
               disabled={isCloudSyncing}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 text-xs font-semibold transition-colors border border-slate-700 cursor-pointer disabled:opacity-50"
-              title="Fetch fresh sales from Supabase"
+              title="Refresh data from Firebase Realtime Database"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${isCloudSyncing ? 'animate-spin' : ''}`} />
               <span>{isCloudSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowConfigModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
-            title="Configure Supabase project connection"
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>Cloud Config</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Header Metric Bar */}
@@ -991,17 +975,6 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({
           </table>
         </div>
       </div>
-
-      {/* Supabase Cloud Database Configuration Modal */}
-      <SupabaseConfigModal
-        isOpen={showConfigModal}
-        onClose={() => setShowConfigModal(false)}
-        onConfigSaved={() => {
-          if (onRefreshCloud) {
-            onRefreshCloud();
-          }
-        }}
-      />
 
       {/* DETAILED SALES BREAKDOWN DRILL-DOWN MODAL */}
       {selectedBreakdown && (

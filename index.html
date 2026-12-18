@@ -268,14 +268,20 @@
           // Push staff members list
           syncStaffMembers: function(staffList) {
             if (!Array.isArray(staffList)) return Promise.resolve();
-            window.__salonLastFirebaseStaff = staffList;
+            var cleanList;
             try {
-              localStorage.setItem('backstage_staff_performance', JSON.stringify(staffList));
+              cleanList = JSON.parse(JSON.stringify(staffList));
+            } catch (e) {
+              cleanList = staffList;
+            }
+            window.__salonLastFirebaseStaff = cleanList;
+            try {
+              localStorage.setItem('backstage_staff_performance', JSON.stringify(cleanList));
             } catch (e) {}
 
             if (!db) return Promise.resolve();
             const updates = {};
-            staffList.forEach(function(s) {
+            cleanList.forEach(function(s) {
               if (s && (s.id || s.name)) {
                 updates['staff_members/' + toFirebaseKey(s.id || s.name)] = s;
               }
@@ -314,6 +320,7 @@
             try {
               localStorage.setItem('backstage_orders', JSON.stringify(window.__salonLastFirebaseOrders));
             } catch (e) {}
+            removeFromOfflineQueue('order', orderId);
             if (!db) return Promise.resolve();
             return db.ref('orders/' + toFirebaseKey(orderId)).remove().catch(function(err) {
               console.warn('[Firebase RTDB] order delete warning:', err);
@@ -341,6 +348,7 @@
             try {
               localStorage.setItem('backstage_memberships', JSON.stringify(window.__salonLastFirebaseMembers));
             } catch (e) {}
+            removeFromOfflineQueue('membership', memberId);
             if (!db) return Promise.resolve();
             return db.ref('memberships/' + toFirebaseKey(memberId)).remove().catch(function(err) {
               console.warn('[Firebase RTDB] membership delete warning:', err);
@@ -354,6 +362,7 @@
             try {
               localStorage.setItem('backstage_loyalty_passes', JSON.stringify(window.__salonLastFirebaseLoyaltyPasses));
             } catch (e) {}
+            removeFromOfflineQueue('loyalty_pass', passId);
             if (!db) return Promise.resolve();
             return db.ref('loyalty_passes/' + toFirebaseKey(passId)).remove().catch(function(err) {
               console.warn('[Firebase RTDB] loyalty pass delete warning:', err);
@@ -752,11 +761,9 @@
           }
           window.__salonLastFirebaseMembers = list;
           window.dispatchEvent(new CustomEvent('salon:firebase-memberships-updated', { detail: list }));
-          if (list.length > 0) {
-            try {
-              localStorage.setItem('backstage_memberships', JSON.stringify(list));
-            } catch (e) {}
-          }
+          try {
+            localStorage.setItem('backstage_memberships', JSON.stringify(list));
+          } catch (e) {}
         });
 
         // D2. Loyalty Passes Listeners (Real-time sync across devices)
@@ -800,11 +807,9 @@
           }
           window.__salonLastFirebaseLoyaltyPasses = list;
           window.dispatchEvent(new CustomEvent('salon:firebase-loyalty-passes-updated', { detail: list }));
-          if (list.length > 0) {
-            try {
-              localStorage.setItem('backstage_loyalty_passes', JSON.stringify(list));
-            } catch (e) {}
-          }
+          try {
+            localStorage.setItem('backstage_loyalty_passes', JSON.stringify(list));
+          } catch (e) {}
         });
 
         // E. Staff Listeners
@@ -830,10 +835,8 @@
               }
             });
           }
-          if (list.length > 0) {
-            window.__salonLastFirebaseStaff = list;
-            window.dispatchEvent(new CustomEvent('salon:firebase-staff-updated', { detail: list }));
-          }
+          window.__salonLastFirebaseStaff = list;
+          window.dispatchEvent(new CustomEvent('salon:firebase-staff-updated', { detail: list }));
         });
 
         // F. Services, Categories & Daily Expenses Listeners for multi-device realtime sync
@@ -904,26 +907,23 @@
               if (val[k] && val[k].id) list.push(val[k]);
             });
           }
-          if (list.length > 0) {
-            window.__salonLastFirebaseServices = list;
-            window.dispatchEvent(new CustomEvent('salon:firebase-services-updated', { detail: list }));
-            try {
-              localStorage.setItem('backstage_services', JSON.stringify(list));
-            } catch (e) {}
-          }
+          window.__salonLastFirebaseServices = list;
+          window.dispatchEvent(new CustomEvent('salon:firebase-services-updated', { detail: list }));
+          try {
+            localStorage.setItem('backstage_services', JSON.stringify(list));
+          } catch (e) {}
         }, function(err) {
           console.warn('[Firebase RTDB] services value error:', err);
         });
 
         categoriesRef.on('value', function(snapshot) {
           const val = snapshot.val();
-          if (Array.isArray(val) && val.length > 0) {
-            window.__salonLastFirebaseCategories = val;
-            window.dispatchEvent(new CustomEvent('salon:firebase-categories-updated', { detail: val }));
-            try {
-              localStorage.setItem('backstage_service_categories', JSON.stringify(val));
-            } catch (e) {}
-          }
+          const list = Array.isArray(val) ? val : [];
+          window.__salonLastFirebaseCategories = list;
+          window.dispatchEvent(new CustomEvent('salon:firebase-categories-updated', { detail: list }));
+          try {
+            localStorage.setItem('backstage_service_categories', JSON.stringify(list));
+          } catch (e) {}
         });
 
         // G. Connection & Auto-Reconnect
@@ -984,57 +984,6 @@
           }
         });
 
-        // 3. Auto-Migration & Non-Destructive Data Safety
-        function runAutoMigration() {
-          try {
-            const candidateKeys = ['backstage_orders', 'sales_history', 'invoices', 'backstage_cloud_orders'];
-            const allLocalOrders = [];
-            const seenIds = new Set();
-
-            candidateKeys.forEach(function(key) {
-              try {
-                const raw = localStorage.getItem(key);
-                if (raw) {
-                  const parsed = JSON.parse(raw);
-                  if (Array.isArray(parsed)) {
-                    parsed.forEach(function(o) {
-                      if (o && o.id && !seenIds.has(o.id)) {
-                        seenIds.add(o.id);
-                        allLocalOrders.push(o);
-                      }
-                    });
-                  }
-                }
-              } catch (e) {}
-            });
-
-            if (allLocalOrders.length > 0) {
-              ordersRef.once('value').then(function(snapshot) {
-                const existing = snapshot.val() || {};
-                const existingKeys = new Set(Object.keys(existing));
-                const updates = {};
-                let count = 0;
-
-                allLocalOrders.forEach(function(ord) {
-                  const k = toFirebaseKey(ord.id);
-                  if (!existingKeys.has(k)) {
-                    updates[k] = ord;
-                    count++;
-                  }
-                });
-
-                if (count > 0) {
-                  ordersRef.update(updates).then(function() {
-                    console.log('[Firebase RTDB] Auto-migration: Synced ' + count + ' orders to cloud.');
-                  });
-                }
-              }).catch(function() {});
-            }
-          } catch (e) {}
-        }
-
-        // Run non-destructive migration on start
-        setTimeout(runAutoMigration, 300);
       })();
     </script>
 

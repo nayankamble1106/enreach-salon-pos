@@ -15,32 +15,30 @@ import { PinLockModal } from './components/PinLockModal';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { usePWA } from './hooks/usePWA';
 import { WifiOff, Users } from 'lucide-react';
-import {
-  syncOrderToCloud,
-  fetchSalesFromCloud,
-  syncMembershipToCloud,
-  fetchMembershipsFromCloud,
-  syncStaffServiceToCloud,
-  fetchStaffServicesFromCloud,
-  resetCloudOrders,
-  isSupabaseConfigured,
-  subscribeToOrdersRealtime,
-  purgeSupabaseDummyTables,
-  deleteOrderFromCloud,
-  deleteClientOrdersFromCloud,
-  deleteStaffServiceFromCloud,
-  forceClearHistoryLocalStorage,
-  isLiveOrder,
-  syncCategoriesToCloud,
-  fetchCategoriesFromCloud,
-} from './services/supabase';
 import { getNextOrderNumber, sortOrdersDescending, migrateOrdersToSequential } from './utils/orderUtils';
 import { formatIndianDate } from './utils/dateUtils';
 import {
-  runOneTimePermanentWipeoutSync,
   purgeOnlyHistories,
-  OFFICIAL_STAFF_MEMBERS,
 } from './utils/purgeHistories';
+
+const isLiveOrder = (order: Order | null | undefined): boolean => {
+  if (!order || !order.id) return false;
+  const idStr = String(order.id);
+  if (
+    idStr.startsWith('exp-') ||
+    idStr.startsWith('mem-') ||
+    idStr.startsWith('pass-') ||
+    idStr.startsWith('svc-') ||
+    idStr.startsWith('staff-') ||
+    order.clientPhone === 'DAILY_EXPENSE' ||
+    order.clientPhone === 'STAFF_LOG' ||
+    order.clientPhone === 'GLOBAL_CONFIG' ||
+    order.paymentMethod === 'expense'
+  ) {
+    return false;
+  }
+  return true;
+};
 
 // SSR-Safe Storage Helpers for robust Vercel / Next / Vite deployment
 const safeGetItem = (key: string): string | null => {
@@ -230,7 +228,6 @@ export default function App() {
       if (prev.includes(categoryName)) return prev;
       const updated = [...prev, categoryName];
       safeSetItem('backstage_service_categories', JSON.stringify(updated));
-      syncCategoriesToCloud(updated).catch(() => {});
       if (typeof window !== 'undefined' && window.salonFirebase?.syncCategories) {
         window.salonFirebase.syncCategories(updated);
       }
@@ -281,146 +278,13 @@ export default function App() {
     }
   };
 
-  // Cloud Synchronization state
-  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
-
-  // Synchronize multi-year sales, memberships, and staff data across Firebase Realtime DB and cloud mirrors
-  const loadCloudData = async () => {
-    setIsCloudSyncing(true);
-    try {
-      // 1. Instantly pull from Firebase Realtime DB if available (live records only)
-      if (typeof window !== 'undefined' && window.salonFirebase) {
-        const fbOrders = window.salonFirebase.getOrders();
-        const liveFbOrders = (fbOrders || []).filter(isLiveOrder);
-        if (liveFbOrders.length > 0) {
-          const sorted = sortOrdersDescending(migrateOrdersToSequential(liveFbOrders));
-          setOrders(sorted);
-          setSales(sorted);
-        }
-        const fbMembers = window.salonFirebase.getMemberships();
-        if (fbMembers.length > 0) {
-          setMemberships(fbMembers);
-        }
-        const fbPasses = window.salonFirebase.getLoyaltyPasses?.();
-        if (fbPasses && fbPasses.length > 0) {
-          setLoyaltyPasses(fbPasses);
-        }
-        const fbStaff = window.salonFirebase.getStaff();
-        if (fbStaff.length > 0) {
-          setStaffMembers(
-            fbStaff
-              .filter((s) => s && s.name !== 'Aman')
-              .map((s) => ({
-                ...s,
-                history: Array.isArray(s.history)
-                  ? s.history
-                  : s.history
-                  ? (Object.values(s.history) as StaffServiceRecord[])
-                  : [],
-              }))
-          );
-        }
-        const fbServices = window.salonFirebase.getServices?.();
-        if (fbServices && fbServices.length > 0) {
-          setServices(fbServices);
-        }
-        const fbExpenses = window.salonFirebase.getExpenses?.();
-        if (fbExpenses && fbExpenses.length > 0) {
-          setExpenses(fbExpenses);
-        }
-        const fbCats = window.salonFirebase.getCategories?.();
-        if (fbCats && fbCats.length > 0) {
-          setCustomCategories(fbCats);
-        }
-      }
-
-      // 2. Fetch from cloud storage mirror ONLY if Supabase is configured
-      if (isSupabaseConfigured()) {
-        const [salesRes, memberRes, staffRes, catsRes] = await Promise.all([
-          fetchSalesFromCloud(),
-          fetchMembershipsFromCloud(),
-          fetchStaffServicesFromCloud(),
-          fetchCategoriesFromCloud(),
-        ]);
-
-        if (salesRes.orders && salesRes.orders.length > 0) {
-          const liveOrders = salesRes.orders.filter(isLiveOrder);
-          if (liveOrders.length > 0) {
-            setOrders((prev) => {
-              const merged = [...prev];
-              liveOrders.forEach((co) => {
-                if (!merged.some((m) => m.id === co.id)) {
-                  merged.push(co);
-                }
-              });
-              const sorted = sortOrdersDescending(migrateOrdersToSequential(merged));
-              setSales(sorted);
-              safeSetItem('backstage_orders', JSON.stringify(sorted));
-              return sorted;
-            });
-          }
-        }
-
-        if (memberRes.memberships && memberRes.memberships.length > 0) {
-          setMemberships((prev) => {
-            const merged = [...prev];
-            memberRes.memberships.forEach((cm) => {
-              if (!merged.some((m) => m.id === cm.id || (cm.clientPhone && m.clientPhone === cm.clientPhone))) {
-                merged.push(cm);
-              }
-            });
-            safeSetItem('backstage_memberships', JSON.stringify(merged));
-            return merged;
-          });
-        }
-
-        if (staffRes.records && staffRes.records.length > 0) {
-          setStaffMembers((prev) => {
-            const updated = prev.map((s) => {
-              const matched = staffRes.records.filter(
-                (r) => r.staffName.toLowerCase() === s.name.toLowerCase()
-              );
-              if (matched.length === 0) return s;
-              const mergedHistory = [...(s.history || [])];
-              matched.forEach((m) => {
-                if (!mergedHistory.some((h) => h.id === m.record.id)) {
-                  mergedHistory.push(m.record);
-                }
-              });
-              const totalSales = mergedHistory.reduce((sum, h) => sum + (h.amount || 0), 0);
-              return { ...s, history: mergedHistory, totalSalesThisMonth: totalSales };
-            });
-            safeSetItem('backstage_staff_performance', JSON.stringify(updated));
-            return updated;
-          });
-        }
-
-        if (catsRes.categories && catsRes.categories.length > 0) {
-          setCustomCategories((prev) => {
-            const merged = Array.from(new Set([...prev, ...catsRes.categories!]));
-            safeSetItem('backstage_service_categories', JSON.stringify(merged));
-            return merged;
-          });
-        }
-      }
-    } catch (err) {
-      console.log('Cloud sync status:', err);
-    } finally {
-      setIsCloudSyncing(false);
-    }
-  };
-
   const handlePinSuccess = () => {
     if (pinModalConfig.targetTab === 'history') {
       setIsHistoryUnlocked(true);
       setCurrentTab('history');
-      // Automatically fetch & sync multi-year historical sales data from Supabase upon PIN entry
-      loadCloudData();
     } else if (pinModalConfig.targetTab === 'staff') {
       setIsStaffUnlocked(true);
       setCurrentTab('staff');
-      // Automatically fetch & sync multi-year historical sales data from Supabase upon PIN entry
-      loadCloudData();
     }
     setPinModalConfig((prev) => ({ ...prev, isOpen: false, targetTab: null }));
   };
@@ -634,13 +498,11 @@ export default function App() {
 
     // 2. Real-time Firebase listeners via custom events
     const handleFirebaseOrders = (e: CustomEvent<Order[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
+      if (Array.isArray(e.detail)) {
         const live = e.detail.filter(isLiveOrder);
-        if (live.length > 0) {
-          const sorted = sortOrdersDescending(migrateOrdersToSequential(live));
-          setOrders(sorted);
-          setSales(sorted);
-        }
+        const sorted = sortOrdersDescending(migrateOrdersToSequential(live));
+        setOrders(sorted);
+        setSales(sorted);
       }
     };
 
@@ -681,43 +543,42 @@ export default function App() {
     };
 
     const handleFirebaseMembers = (e: CustomEvent<MembershipRecord[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
+      if (Array.isArray(e.detail)) {
         setMemberships(e.detail);
       }
     };
 
     const handleFirebaseStaff = (e: CustomEvent<StaffMember[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
-        setStaffMembers(
-          e.detail
-            .filter((s) => s && s.name !== 'Aman')
-            .map((s) => ({
-              ...s,
-              history: Array.isArray(s.history)
-                ? s.history
-                : s.history
-                ? (Object.values(s.history) as StaffServiceRecord[])
-                : [],
-            }))
-        );
+      if (Array.isArray(e.detail)) {
+        const cleaned = e.detail
+          .filter((s) => s && s.name !== 'Aman')
+          .map((s) => ({
+            ...s,
+            history: Array.isArray(s.history)
+              ? s.history
+              : s.history
+              ? (Object.values(s.history) as StaffServiceRecord[])
+              : [],
+          }));
+        setStaffMembers(cleaned.length > 0 ? cleaned : INITIAL_STAFF_MEMBERS);
       }
     };
 
     const handleFirebaseServices = (e: CustomEvent<SalonService[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
+      if (Array.isArray(e.detail)) {
         setServices(e.detail);
         safeSetItem('backstage_services', JSON.stringify(e.detail));
       }
     };
 
     const handleFirebaseCategories = (e: CustomEvent<string[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
+      if (Array.isArray(e.detail)) {
         setCustomCategories(e.detail);
       }
     };
 
     const handleFirebaseLoyaltyPasses = (e: CustomEvent<LoyaltyPass[]>) => {
-      if (Array.isArray(e.detail) && e.detail.length > 0) {
+      if (Array.isArray(e.detail)) {
         setLoyaltyPasses(e.detail);
       }
     };
@@ -818,35 +679,6 @@ export default function App() {
       console.warn('LocalStorage save failed:', e);
     }
   }, [customCategories]);
-
-  // Initial startup execution: Load cloud data and sync real-time records across devices without wiping orders
-  useEffect(() => {
-    loadCloudData();
-
-    // Subscribe to live Supabase updates
-    const unsubscribeSupabase = subscribeToOrdersRealtime(() => {
-      loadCloudData();
-    });
-
-    // Automatically re-fetch whenever the store owner unlocks the phone or focuses the browser tab
-    const handleFocus = () => {
-      loadCloudData();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        loadCloudData();
-      }
-    };
-
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      unsubscribeSupabase();
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, []);
 
   // Audio chime for luxury payment completion
   const playLuxuryChime = () => {
@@ -1016,8 +848,6 @@ export default function App() {
         window.salonFirebase.syncStaffServiceRecord(staff.name, newHistoryRecord);
       }
 
-      syncStaffServiceToCloud(staff.name, newHistoryRecord).catch(() => {});
-
       const currentHistory: StaffServiceRecord[] = Array.isArray(staff.history)
         ? staff.history
         : typeof staff.history === 'object' && staff.history !== null
@@ -1069,13 +899,11 @@ export default function App() {
             expiryDate: expiryDateStr,
             isActive: true,
           };
-          syncMembershipToCloud(updated[existingIdx]).catch(() => {});
           if (typeof window !== 'undefined' && window.salonFirebase) {
             window.salonFirebase.syncMembership(updated[existingIdx]);
           }
           return updated;
         } else {
-          syncMembershipToCloud(newMemberRecord).catch(() => {});
           if (typeof window !== 'undefined' && window.salonFirebase) {
             window.salonFirebase.syncMembership(newMemberRecord);
           }
@@ -1083,15 +911,6 @@ export default function App() {
         }
       });
     }
-
-    // e) Asynchronously persist to cloud mirror
-    syncOrderToCloud(orderWithStaff, {
-      name: orderWithStaff.clientName,
-      phone: orderWithStaff.clientPhone,
-      isMember: Boolean(orderWithStaff.isMember),
-    }).catch((err) => {
-      console.warn('Cloud sync notice:', err);
-    });
   };
 
   // Dynamic Add Member handler with immediate Firebase Realtime DB multi-device sync
@@ -1116,7 +935,6 @@ export default function App() {
     if (typeof window !== 'undefined' && window.salonFirebase) {
       window.salonFirebase.syncMembership(newMember);
     }
-    syncMembershipToCloud(newMember).catch(() => {});
   };
 
   // Dynamic Add / Update Loyalty Member Pass handlers
@@ -1167,15 +985,15 @@ export default function App() {
   };
 
   // Granular Delete Handlers for Edit Mode:
-  // 1. Delete individual sale record (Permanently wipes from state, localStorage & Firebase RTDB & Supabase)
+  // 1. Delete individual sale record (Permanently wipes from state, localStorage & Firebase RTDB)
   const handleDeleteOrder = (orderId: string) => {
     setOrders((prev) => {
       const updated = prev.filter((o) => o.id !== orderId);
+      setSales(updated);
       safeSetItem('backstage_orders', JSON.stringify(updated));
       if (typeof window !== 'undefined' && window.salonFirebase?.deleteOrder) {
         window.salonFirebase.deleteOrder(orderId);
       }
-      deleteOrderFromCloud(orderId).catch(() => {});
       if (updated.length === 0) {
         setLastOrderId(0);
         setCurrentInvoiceNumber(0);
@@ -1187,23 +1005,24 @@ export default function App() {
       return updated;
     });
 
-    // Synchronize removal with any stored staff service history
-    setStaffMembers((prev) => {
-      let modified = false;
-      const updated = prev.map((s) => {
-        const newHist = (s.history || []).filter((h) => !h.id.includes(orderId));
-        if (newHist.length !== (s.history || []).length) {
-          modified = true;
-          const newSales = newHist.reduce((sum, h) => sum + h.amount, 0);
-          return { ...s, history: newHist, totalSalesThisMonth: newSales };
-        }
-        return s;
-      });
-      if (modified) {
-        safeSetItem('backstage_staff_performance', JSON.stringify(updated));
+    // Synchronize removal with stored staff service history & Firebase staff_members
+    let staffModified = false;
+    const updatedStaff = staffMembers.map((s) => {
+      const newHist = (s.history || []).filter((h) => !h.id.includes(orderId));
+      if (newHist.length !== (s.history || []).length) {
+        staffModified = true;
+        const newSales = newHist.reduce((sum, h) => sum + h.amount, 0);
+        return { ...s, history: newHist, totalSalesThisMonth: newSales };
       }
-      return updated;
+      return s;
     });
+    if (staffModified) {
+      setStaffMembers(updatedStaff);
+      safeSetItem('backstage_staff_performance', JSON.stringify(updatedStaff));
+      if (typeof window !== 'undefined' && window.salonFirebase?.syncStaffMembers) {
+        window.salonFirebase.syncStaffMembers(updatedStaff);
+      }
+    }
   };
 
   // 2. Delete all records for a client phone number
@@ -1222,12 +1041,11 @@ export default function App() {
         }
         return true;
       });
+      setSales(updated);
       safeSetItem('backstage_orders', JSON.stringify(updated));
       if (typeof window !== 'undefined' && window.salonFirebase?.deleteOrder) {
         deletedOrderIds.forEach((id) => window.salonFirebase?.deleteOrder?.(id));
       }
-      deleteClientOrdersFromCloud(phone).catch(() => {});
-      deletedOrderIds.forEach((id) => deleteOrderFromCloud(id).catch(() => {}));
       if (updated.length === 0) {
         setLastOrderId(0);
         setCurrentInvoiceNumber(0);
@@ -1240,39 +1058,38 @@ export default function App() {
     });
 
     if (deletedOrderIds.length > 0) {
-      setStaffMembers((prev) => {
-        let modified = false;
-        const updated = prev.map((s) => {
-          const newHist = (s.history || []).filter(
-            (h) => !deletedOrderIds.some((dId) => h.id.includes(dId))
-          );
-          if (newHist.length !== (s.history || []).length) {
-            modified = true;
-            const newSales = newHist.reduce((sum, h) => sum + h.amount, 0);
-            return { ...s, history: newHist, totalSalesThisMonth: newSales };
-          }
-          return s;
-        });
-        if (modified) {
-          safeSetItem('backstage_staff_performance', JSON.stringify(updated));
+      let staffModified = false;
+      const updatedStaff = staffMembers.map((s) => {
+        const newHist = (s.history || []).filter(
+          (h) => !deletedOrderIds.some((dId) => h.id.includes(dId))
+        );
+        if (newHist.length !== (s.history || []).length) {
+          staffModified = true;
+          const newSales = newHist.reduce((sum, h) => sum + h.amount, 0);
+          return { ...s, history: newHist, totalSalesThisMonth: newSales };
         }
-        return updated;
+        return s;
       });
+      if (staffModified) {
+        setStaffMembers(updatedStaff);
+        safeSetItem('backstage_staff_performance', JSON.stringify(updatedStaff));
+        if (typeof window !== 'undefined' && window.salonFirebase?.syncStaffMembers) {
+          window.salonFirebase.syncStaffMembers(updatedStaff);
+        }
+      }
     }
   };
 
-  // 3. Delete individual staff service log record (Removes log from ledger & staff profile without deleting the staff member)
+  // 3. Delete individual staff service log record (Removes log from ledger & staff profile and syncs to Firebase staff_members)
   const handleDeleteStaffRecord = (staffId: string, recordId: string) => {
     // Check if recordId is derived from an order
     const orderMatch = recordId.match(/^ord-rec-([^-]+)-/);
     const orderId = orderMatch ? orderMatch[1] : null;
 
-    deleteStaffServiceFromCloud(recordId).catch(() => {});
-
     if (orderId) {
-      deleteOrderFromCloud(orderId).catch(() => {});
       setOrders((prev) => {
         const updated = prev.filter((o) => o.id !== orderId);
+        setSales(updated);
         safeSetItem('backstage_orders', JSON.stringify(updated));
         if (typeof window !== 'undefined' && window.salonFirebase?.deleteOrder) {
           window.salonFirebase.deleteOrder(orderId);
@@ -1289,28 +1106,29 @@ export default function App() {
       });
     }
 
-    // Always update staff member history (Keeps all 6 staff profiles intact)
-    setStaffMembers((prev) => {
-      const updated = prev.map((s) => {
-        if (s.id === staffId || s.name.toLowerCase() === staffId.toLowerCase()) {
-          const newHistory = (s.history || []).filter(
-            (h) => h.id !== recordId && (!orderId || !h.id.includes(orderId))
-          );
-          const newSales = newHistory.reduce((sum, h) => sum + h.amount, 0);
-          return {
-            ...s,
-            history: newHistory,
-            totalSalesThisMonth: newSales,
-          };
-        }
-        return s;
-      });
-      safeSetItem('backstage_staff_performance', JSON.stringify(updated));
-      return updated;
+    // Update staff member history and sync directly to Firebase staff_members (Keeps all 6 staff profiles intact)
+    const updatedStaff = staffMembers.map((s) => {
+      if (s.id === staffId || s.name.toLowerCase() === staffId.toLowerCase()) {
+        const newHistory = (s.history || []).filter(
+          (h) => h.id !== recordId && (!orderId || !h.id.includes(orderId))
+        );
+        const newSales = newHistory.reduce((sum, h) => sum + h.amount, 0);
+        return {
+          ...s,
+          history: newHistory,
+          totalSalesThisMonth: newSales,
+        };
+      }
+      return s;
     });
+    setStaffMembers(updatedStaff);
+    safeSetItem('backstage_staff_performance', JSON.stringify(updatedStaff));
+    if (typeof window !== 'undefined' && window.salonFirebase?.syncStaffMembers) {
+      window.salonFirebase.syncStaffMembers(updatedStaff);
+    }
   };
 
-  // 4. Reset a specific staff member's sales and logs to 0 (Keeps staff member profile 100% intact)
+  // 4. Reset a specific staff member's sales and logs to 0 and sync to Firebase staff_members (Keeps staff member profile 100% intact)
   const handleResetStaffSales = (staffId: string) => {
     const targetStaff = staffMembers.find(
       (s) => s.id === staffId || s.name.toLowerCase() === staffId.toLowerCase()
@@ -1331,6 +1149,7 @@ export default function App() {
           }
           return true;
         });
+        setSales(updated);
         safeSetItem('backstage_orders', JSON.stringify(updated));
         if (typeof window !== 'undefined' && window.salonFirebase?.deleteOrder) {
           removedOrderIds.forEach((id) => window.salonFirebase?.deleteOrder?.(id));
@@ -1347,27 +1166,29 @@ export default function App() {
       });
     }
 
-    // Reset this staff member's history and sales to 0 (Preserves all 6 staff profiles)
-    setStaffMembers((prev) => {
-      const updated = prev.map((s) => {
-        if (s.id === staffId || s.name.toLowerCase() === staffId.toLowerCase()) {
-          return {
-            ...s,
-            history: [],
-            totalSalesThisMonth: 0,
-          };
-        }
-        return s;
-      });
-      safeSetItem('backstage_staff_performance', JSON.stringify(updated));
-      return updated;
+    // Reset this staff member's history and sales to 0 and sync directly to Firebase staff_members
+    const updatedStaff = staffMembers.map((s) => {
+      if (s.id === staffId || s.name.toLowerCase() === staffId.toLowerCase()) {
+        return {
+          ...s,
+          history: [],
+          totalSalesThisMonth: 0,
+        };
+      }
+      return s;
     });
+    setStaffMembers(updatedStaff);
+    safeSetItem('backstage_staff_performance', JSON.stringify(updatedStaff));
+    if (typeof window !== 'undefined' && window.salonFirebase?.syncStaffMembers) {
+      window.salonFirebase.syncStaffMembers(updatedStaff);
+    }
   };
 
   // Temporary Manual Force-Purge Handlers for Delivery:
   // 1. Force-Purge All Sales Data
   const handlePurgeAllSales = () => {
     setOrders([]);
+    setSales([]);
     setLastOrderId(0);
     setCurrentInvoiceNumber(0);
     safeRemoveItem('backstage_orders');
@@ -1380,8 +1201,6 @@ export default function App() {
     if (typeof window !== 'undefined' && window.salonFirebase?.resetOrders) {
       window.salonFirebase.resetOrders().catch(() => {});
     }
-    resetCloudOrders().catch(() => {});
-    purgeSupabaseDummyTables().catch(() => {});
     window.dispatchEvent(new CustomEvent('salon:firebase-orders-updated', { detail: [] }));
   };
 
@@ -1394,7 +1213,6 @@ export default function App() {
     if (typeof window !== 'undefined' && window.salonFirebase?.syncStaffMembers) {
       window.salonFirebase.syncStaffMembers(INITIAL_STAFF_MEMBERS).catch(() => {});
     }
-    purgeSupabaseDummyTables().catch(() => {});
     window.dispatchEvent(new CustomEvent('salon:firebase-staff-updated', { detail: INITIAL_STAFF_MEMBERS }));
   };
 
@@ -1402,6 +1220,7 @@ export default function App() {
   const handlePurgeNumberLogs = () => {
     setNumberHistory([]);
     setOrders([]);
+    setSales([]);
     setLastOrderId(0);
     setCurrentInvoiceNumber(0);
     safeRemoveItem('backstage_number_history');
@@ -1414,8 +1233,6 @@ export default function App() {
     if (typeof window !== 'undefined' && window.salonFirebase?.resetOrders) {
       window.salonFirebase.resetOrders().catch(() => {});
     }
-    resetCloudOrders().catch(() => {});
-    purgeSupabaseDummyTables().catch(() => {});
     window.dispatchEvent(new CustomEvent('salon:firebase-orders-updated', { detail: [] }));
   };
 
@@ -1593,8 +1410,6 @@ export default function App() {
             onDeleteOrder={handleDeleteOrder}
             onResetProductionData={handleResetProductionData}
             onPurgeAllSales={handlePurgeAllSales}
-            onRefreshCloud={loadCloudData}
-            isCloudSyncing={isCloudSyncing}
             onLockLedger={() => {
               setIsHistoryUnlocked(false);
               setCurrentTab('services');

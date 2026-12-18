@@ -13,12 +13,6 @@
  * - Enforces Order ID counter reset strictly back to 0 -> next bill is "#1".
  */
 
-import {
-  resetCloudOrders,
-  purgeSupabaseDummyTables,
-  ensureSupabaseDummyPurgedOnce,
-} from '../services/supabase';
-
 export const OFFICIAL_STAFF_MEMBERS = [
   { id: 'staff-1', name: 'Kunal', role: 'Senior Hair Stylist', totalSalesThisMonth: 0, history: [] },
   { id: 'staff-2', name: 'Mashuk', role: 'Color & Texture Specialist', totalSalesThisMonth: 0, history: [] },
@@ -35,7 +29,6 @@ export function purgeOnlyHistoriesSync(): void {
   if (typeof window === 'undefined') return;
 
   try {
-    localStorage.removeItem('enreach_supabase_disconnected');
     // 1. PURGE SALES HISTORY (All cached keys)
     localStorage.removeItem('sales');
     localStorage.removeItem('orders');
@@ -67,7 +60,7 @@ export function purgeOnlyHistoriesSync(): void {
     if (window.__salonLastFirebaseStaff) window.__salonLastFirebaseStaff = OFFICIAL_STAFF_MEMBERS;
 
     localStorage.setItem('enreach_production_clean_v1', 'true');
-    console.log('🧹 [Startup Purge] Supabase disconnected, Sales, Number History & Staff logs purged. Members, Services and Settings intact. Next Order: #1');
+    console.log('🧹 [Startup Purge] Sales, Number History & Staff logs purged. Members, Services and Settings intact. Next Order: #1');
   } catch (err) {
     console.warn('[Startup Purge] Warning:', err);
   }
@@ -94,32 +87,20 @@ export async function purgeOnlyHistories(): Promise<{ success: boolean; message:
       }
     }
 
-    // Reset cloud orders & staff services in Supabase if configured
-    await purgeSupabaseDummyTables();
-
     // Dispatch system events for live UI reactivity
     window.dispatchEvent(new CustomEvent('salon:firebase-orders-updated', { detail: [] }));
     window.dispatchEvent(new CustomEvent('salon:firebase-staff-updated', { detail: OFFICIAL_STAFF_MEMBERS }));
 
-    console.log('✅ Specific histories purged successfully across storage & Supabase cloud. Order counter reset to 0 -> #1.');
+    console.log('✅ Specific histories purged successfully across storage & Firebase RTDB. Order counter reset to 0 -> #1.');
     return {
       success: true,
-      message: 'Histories purged successfully from LocalStorage and Supabase. Next order strictly starts at #1. Members, Services & Settings preserved.',
+      message: 'Histories purged successfully from LocalStorage and Firebase RTDB. Next order strictly starts at #1. Members, Services & Settings preserved.',
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     console.error('❌ Failed to purge histories:', msg);
     return { success: false, message: msg };
   }
-}
-
-/**
- * ONE-TIME ASYNC WIPEOUT OF SUPABASE DUMMY ROWS:
- * Wipes existing initial dummy/test rows from Supabase database tables ONCE.
- * Keeps Supabase Cloud Sync 100% active for all future live data.
- */
-export async function runOneTimeSupabaseWipeout(): Promise<{ purged: boolean; message: string }> {
-  return ensureSupabaseDummyPurgedOnce();
 }
 
 /**
